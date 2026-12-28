@@ -25,6 +25,11 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { MakeRequestFn } from "@/hooks/useConnection";
 import { useTranslations } from "@/hooks/useTranslations";
+import {
+  buildToolArguments,
+  createToolArgumentInputs,
+  ToolArgumentInput,
+} from "@/lib/tool-arguments";
 
 interface InspectorToolsProps {
   makeRequest: MakeRequestFn;
@@ -42,14 +47,6 @@ interface ToolExecution {
   duration?: number;
 }
 
-interface ArgumentInput {
-  key: string;
-  value: string;
-  type: string;
-  required: boolean;
-  description?: string;
-}
-
 export function InspectorTools({
   makeRequest,
   enabled = true,
@@ -58,7 +55,7 @@ export function InspectorTools({
   const [tools, setTools] = useState<Tool[]>([]);
   const [loading, setLoading] = useState(false);
   const [selectedTool, setSelectedTool] = useState<Tool | null>(null);
-  const [argumentInputs, setArgumentInputs] = useState<ArgumentInput[]>([]);
+  const [argumentInputs, setArgumentInputs] = useState<ToolArgumentInput[]>([]);
   const [executions, setExecutions] = useState<ToolExecution[]>([]);
   const [executing, setExecuting] = useState(false);
   const [nextCursor, setNextCursor] = useState<string | undefined>();
@@ -130,88 +127,43 @@ export function InspectorTools({
       return;
     }
 
-    const properties = selectedTool.inputSchema?.properties || {};
-    const required = selectedTool.inputSchema?.required || [];
-
-    const inputs: ArgumentInput[] = Object.entries(properties).map(
-      // @ts-expect-error TODO resolve MCP SDK Tool schema mismatch
-      ([key, schema]: [string, Record<string, unknown>]) => {
-        let defaultValue = "";
-        let type = "text";
-
-        // Determine input type and default value based on schema
-        if (schema.type === "string") {
-          defaultValue =
-            (schema.default as string) || (schema.example as string) || "";
-          type = "text";
-        } else if (schema.type === "number" || schema.type === "integer") {
-          defaultValue =
-            schema.default?.toString() || schema.example?.toString() || "0";
-          type = "number";
-        } else if (schema.type === "boolean") {
-          defaultValue = schema.default?.toString() || "false";
-          type = "boolean";
-        } else if (schema.type === "array" || schema.type === "object") {
-          defaultValue = JSON.stringify(
-            schema.default ||
-              schema.example ||
-              (schema.type === "array" ? [] : {}),
-            null,
-            2,
-          );
-          type = "json";
-        } else {
-          defaultValue = JSON.stringify(
-            schema.default || schema.example || null,
-            null,
-            2,
-          );
-          type = "json";
-        }
-
-        return {
-          key,
-          value: defaultValue,
-          type,
-          required: required.includes(key),
-          description: schema.description as string | undefined,
-        };
-      },
+    setArgumentInputs(
+      createToolArgumentInputs(
+        selectedTool.inputSchema as
+          | {
+              properties?: Record<
+                string,
+                {
+                  type?: string;
+                  default?: unknown;
+                  example?: unknown;
+                  description?: string;
+                }
+              >;
+              required?: string[];
+            }
+          | undefined,
+      ),
     );
-
-    setArgumentInputs(inputs);
   }, [selectedTool]);
 
   // Execute the selected tool using the proper result schema from official inspector
   const executeTool = async () => {
     if (!selectedTool) return;
 
-    const arguments_obj: Record<string, unknown> = {};
-
-    // Parse all argument inputs
-    for (const input of argumentInputs) {
-      try {
-        if (input.type === "number") {
-          arguments_obj[input.key] = input.value ? parseFloat(input.value) : 0;
-        } else if (input.type === "boolean") {
-          arguments_obj[input.key] = input.value === "true";
-        } else if (input.type === "json") {
-          arguments_obj[input.key] = input.value
-            ? JSON.parse(input.value)
-            : null;
-        } else {
-          arguments_obj[input.key] = input.value;
-        }
-      } catch (_error) {
-        toast.error(
-          t("inspector:toolsComponent.invalidJson", { paramName: input.key }),
-          {
-            description: t("inspector:toolsComponent.invalidJsonDescription"),
-          },
-        );
-        return;
-      }
+    const parsedArguments = buildToolArguments(argumentInputs);
+    if (!parsedArguments.ok) {
+      toast.error(
+        t("inspector:toolsComponent.invalidJson", {
+          paramName: parsedArguments.paramName,
+        }),
+        {
+          description: t("inspector:toolsComponent.invalidJsonDescription"),
+        },
+      );
+      return;
     }
+    const arguments_obj = parsedArguments.arguments;
 
     setExecuting(true);
     const startTime = Date.now();
